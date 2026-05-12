@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 
 from planning.pddl import (
@@ -164,6 +165,20 @@ def regress(goal_set: State, action: Action) -> State | None:
          Check relevance first, then check for contradictions, then compute.
     """
     ### Your code here ###
+    add_list = frozenset(action.add_list)
+    delete_list = frozenset(action.delete_list)
+    
+    if not add_list.intersection(goal_set):
+        return None
+    
+    if delete_list.intersection(goal_set):
+        return None
+    
+    remaining_goal = goal_set - add_list
+    positive_preconditions = frozenset(action.preconditions)
+    regressed_goal = remaining_goal.union(positive_preconditions)
+    
+    return regressed_goal
 
     ### End of your code ###
 
@@ -187,7 +202,35 @@ def backwardSearch(problem: Problem) -> list[Action]:
          Pickable) that are false in the initial state — these are dead ends.
     """
     ### Your code here ###
+    initial_state = frozenset(problem.initial_state.fluents)
+    goal = frozenset(problem.goal)
 
+    if goal.issubset(initial_state):
+        return []
+
+    queue = [(goal, [])]
+    visited = {goal}
+    all_actions = problem.get_all_ground_actions()
+
+    while queue:
+        current_goal, current_plan = queue.pop(0)
+
+        for action in all_actions:
+            regressed_goal = regress(current_goal, action)
+
+            if regressed_goal is None:
+                continue
+
+            new_plan = [action] + current_plan
+
+            if regressed_goal.issubset(initial_state):
+                return new_plan
+
+            if regressed_goal not in visited:
+                visited.add(regressed_goal)
+                queue.append((regressed_goal, new_plan))
+
+    return []
     ### End of your code ###
 
 
@@ -199,10 +242,7 @@ def backwardSearch(problem: Problem) -> list[Action]:
 Heuristic = Callable[[State, State, list[ActionSchema], Objects], float]
 
 
-def aStarPlanner(
-    problem: Problem,
-    heuristic: Heuristic = nullHeuristic,
-) -> list[Action]:
+def aStarPlanner(problem: Problem,heuristic: Heuristic = nullHeuristic,) -> list[Action]:
     """
     Forward A* search guided by a heuristic.
 
@@ -216,7 +256,45 @@ def aStarPlanner(
          Track the best g-cost seen for each state to avoid stale expansions.
     """
     ### Your code here ###
+    initial_state = problem.initial_state
+    goal = frozenset(problem.goal)
+    domain = problem.domain
+    objects = problem.objects
 
+    if frozenset(initial_state.fluents).issuperset(goal):
+        return []
+
+    frontier = PriorityQueue()
+    h_initial = heuristic(initial_state, goal, domain, objects)
+    frontier.push((initial_state, []), h_initial)
+
+    best_g = {}
+    best_g[frozenset(initial_state.fluents)] = 0
+
+    while not frontier.isEmpty():
+        (current_state, current_plan) = frontier.pop()
+
+        state_key = frozenset(current_state.fluents)
+        g_val = len(current_plan)
+
+        if g_val > best_g.get(state_key, float('inf')):
+            continue
+
+        if goal.issubset(state_key):
+            return current_plan
+
+        for action in problem.get_applicable_actions(current_state):
+            next_state = problem.apply_action(current_state, action)
+            next_key = frozenset(next_state.fluents)
+            g_new = g_val + 1
+
+            if g_new < best_g.get(next_key, float('inf')):
+                best_g[next_key] = g_new
+                h_new = heuristic(next_state, goal, domain, objects)
+                f_new = g_new + h_new
+                frontier.push((next_state, current_plan + [action]), f_new)
+
+    return []
     ### End of your code ###
 
 

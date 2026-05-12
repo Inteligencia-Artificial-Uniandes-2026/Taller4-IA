@@ -45,6 +45,37 @@ def ignorePreconditionsHeuristic(
          Remember: with no preconditions, every grounding is "applicable".
     """
     ### Your code here ###
+    unsatisfied = frozenset(goal) - frozenset(state.fluents)
+    
+    if not unsatisfied:
+        return 0
+    
+    action_count = 0
+    remaining = set(unsatisfied)
+    
+    try:
+        all_actions = domain.get_all_ground_actions() if hasattr(domain, 'get_all_ground_actions') \
+                      else domain.actions
+    except:
+        all_actions = domain.actions
+    
+    while remaining:
+        best_action = None
+        best_coverage = 0
+        
+        for action in all_actions:
+            coverage = len(frozenset(action.add_list).intersection(remaining))
+            if coverage > best_coverage:
+                best_coverage = coverage
+                best_action = action
+        
+        if best_action is None or best_coverage == 0:
+            return float('inf')
+        
+        remaining -= frozenset(best_action.add_list)
+        action_count += 1
+    
+    return action_count
 
     ### End of your code ###
 
@@ -80,4 +111,40 @@ def ignoreDeleteListsHeuristic(
     """
     ### Your code here ###
 
+     
+    relaxed_state_fluents = set(state.fluents)
+    goal_fluents = frozenset(goal)
+    
+    steps = 0
+    max_iterations = len(goal_fluents) * len(domain.actions) + 100
+    
+    for _ in range(max_iterations):
+        unsatisfied = goal_fluents - relaxed_state_fluents
+        
+        if not unsatisfied:
+            return steps
+        
+        best_action = None
+        best_new_coverage = 0
+        
+        for action in domain.actions:
+            pos_preconds = frozenset(action.preconditions)
+            
+            if not pos_preconds.issubset(relaxed_state_fluents):
+                continue
+            
+            new_fluents = frozenset(action.add_list) - relaxed_state_fluents
+            new_coverage = len(new_fluents.intersection(goal_fluents))
+            
+            if new_coverage > best_new_coverage:
+                best_new_coverage = new_coverage
+                best_action = action
+        
+        if best_action is None or best_new_coverage == 0:
+            return float('inf')
+        
+        relaxed_state_fluents.update(best_action.add_list)
+        steps += 1
+    
+    return steps
     ### End of your code ###

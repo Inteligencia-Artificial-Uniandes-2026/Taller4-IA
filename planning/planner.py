@@ -138,6 +138,26 @@ def forwardBFS(problem: Problem) -> list[Action]:
          avoid revisiting the same state twice (graph search, not tree search).
     """
     ### Your code here ###
+    estado_inicial = problem.getStartState()
+    
+    frontera = Queue()
+    frontera.push((estado_inicial, []))
+    estados_visitados = set()
+    while frontera.isEmpty() == False:
+        actual = frontera.pop()
+        estado_actual = actual[0]
+        camino = actual[1]
+        if problem.isGoalState(estado_actual):
+            return camino
+        
+        if estado_actual not in estados_visitados: 
+            estados_visitados.add(estado_actual)
+            
+            for sucesor, accion, costo in problem.getSuccessors(estado_actual):
+                if sucesor not in estados_visitados:
+                    camino_sucesor = camino + [accion]
+                    frontera.push((sucesor, camino_sucesor))
+    return []
 
     ### End of your code ###
 

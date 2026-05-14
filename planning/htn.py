@@ -3,6 +3,8 @@ from __future__ import annotations
 from planning.pddl import Action, Problem, apply_action, is_applicable
 from planning.utils import Queue
 
+import itertools
+
 
 # ---------------------------------------------------------------------------
 # HTN Infrastructure
@@ -87,7 +89,7 @@ def hierarchicalSearch(problem: Problem, hlas: list[HLA]) -> list[Action]:
             continue
 
         if indice_hla_encontrada == -1:
-            if problem.goal_test(estado_simulado):
+            if problem.isGoalState(estado_simulado):  # <-- Cambio aquí
                 return plan_actual
             continue
 
@@ -122,96 +124,109 @@ def build_htn_hierarchy(problem: Problem) -> list[HLA]:
          with primitive PickUp, SetupSupplies, PutDown, and Rescue actions.
     """
     ### Your code here ###
-    def obtener_ubicacion_objeto(objeto_buscado, estado_actual):
-        for predicado in estado_actual:
-            if predicado.startswith(f"At({objeto_buscado},"):
-                try:
-                    return predicado.split('(')[1].split(')')[0].split(',')[1].strip()
-                except:
-                    continue
+    def obtener_ubicacion(obj, estado):
+        for f in estado:
+            if f[0] == 'At' and f[1] == obj: return f[2]
         return None
 
-    def obtener_vecinos_celda(celda_origen, estado_actual):
-        celdas_adyacentes = []
-        for predicado in estado_actual:
-            if predicado.startswith(f"Adjacent({celda_origen},"):
-                try:
-                    celdas_adyacentes.append(predicado.split('(')[1].split(')')[0].split(',')[1].strip())
-                except:
-                    continue
-        return celdas_adyacentes
+    def obtener_vecinos(celda, estado):
+        return [f[2] for f in estado if f[0] == 'Adjacent' and f[1] == celda]
 
     estado_inicial = problem.initial_state
-    ubicacion_robot = obtener_ubicacion_objeto('robot', estado_inicial)
+    ubicacion_robot = obtener_ubicacion('robot', estado_inicial)
+    pacientes, suministros, puesto_medico = [], [], None
     
-    lista_pacientes = []
-    lista_suministros = []
-    puesto_medico = None
-    
-    for predicado in estado_inicial:
-        if predicado.startswith("MedicalPost("):
-            puesto_medico = predicado.split('(')[1].split(')')[0].strip()
-        if predicado.startswith("At("):
-            partes_predicado = predicado.split('(')[1].split(')')[0].split(',')
-            objeto_identificado = partes_predicado[0].strip()
-            if objeto_identificado.startswith('S'): lista_pacientes.append(objeto_identificado)
-            elif objeto_identificado.startswith('T'): lista_suministros.append(objeto_identificado)
+    for f in estado_inicial:
+        if f[0] == "MedicalPost": puesto_medico = f[1]
+        if f[0] == "At":
+            obj = f[1]
+            if isinstance(obj, str):
+                if 'patient' in obj or obj.startswith('S'): pacientes.append(obj)
+                elif 'supplies' in obj or obj.startswith('T'): suministros.append(obj)
 
     if not puesto_medico or not ubicacion_robot: return []
 
-    cache_navegacion = {}
+    cache_nav = {}
     
-    def crear_hla_navegacion(origen, destino):
-        clave_par = (origen, destino)
-        if clave_par in cache_navegacion: return cache_navegacion[clave_par]
-        
-        refinamientos_navegacion = []
-        if destino in obtener_vecinos_celda(origen, estado_inicial):
-            refinamientos_navegacion.append([Action(f"Move(robot, {origen}, {destino})", ['robot', origen, destino])])
-        
-        for celda_vecina in obtener_vecinos_celda(origen, estado_inicial):
-            if celda_vecina != destino:
-                movimiento_inicial = Action(f"Move(robot, {origen}, {celda_vecina})", ['robot', origen, celda_vecina])
-                navegacion_restante = crear_hla_navegacion(celda_vecina, destino)
-                refinamientos_navegacion.append([movimiento_inicial, navegacion_restante])
-        
-        nueva_hla_navegacion = HLA(f"Navigate({origen},{destino})", refinamientos_navegacion)
-        cache_navegacion[clave_par] = nueva_hla_navegacion
-        return nueva_hla_navegacion
+    def encontrar_camino(origen, destino):
+        cola = [(origen, [])]
+        visitados = {origen}
+        while cola:
+            actual, camino = cola.pop(0)
+            if actual == destino: return camino
+            for vecino in obtener_vecinos(actual, estado_inicial):
+                if vecino not in visitados:
+                    visitados.add(vecino)
+                    cola.append((vecino, camino + [(actual, vecino)]))
+        return []
 
-    lista_misiones_completas = []
-    if lista_suministros:
-        suministro_disponible = lista_suministros[0] 
-    else:
-        None
+    def crear_navegacion(inicio, fin):
+        if (inicio, fin) in cache_nav: return cache_nav[(inicio, fin)]
+        
+        pasos = encontrar_camino(inicio, fin)
+        acciones = []
+        for (desde, hasta) in pasos:
+            acciones.append(Action(f"Move(robot, {desde}, {hasta})",
+                [('At', 'robot', desde), ('Adjacent', desde, hasta), ('Free', hasta)], [],
+                [('At', 'robot', hasta), ('Free', desde)],
+                [('At', 'robot', desde), ('Free', hasta)]))
+        
+        hla = HLA(f"Navigate({inicio},{fin})", [acciones] if acciones else [[]])
+        cache_nav[(inicio, fin)] = hla
+        return hla
+
+    misiones_totales = []
+    if suministros:
+        insumo = suministros[0]
+        ubi_insumo = obtener_ubicacion(insumo, estado_inicial)
+        
+        nav1 = crear_navegacion(ubicacion_robot, ubi_insumo)
+        recoger = Action(f"PickUp(robot, {insumo}, {ubi_insumo})",
+             [('At', 'robot', ubi_insumo), ('At', insumo, ubi_insumo), ('HandsFree', 'robot'), ('Pickable', insumo)], [],
+             [('Holding', 'robot', insumo)],
+             [('At', insumo, ubi_insumo), ('HandsFree', 'robot')])
+        
+        nav2 = crear_navegacion(ubi_insumo, puesto_medico)
+        configurar = Action(f"SetupSupplies(robot, {insumo}, {puesto_medico})",
+             [('At', 'robot', puesto_medico), ('MedicalPost', puesto_medico), ('Holding', 'robot', insumo)], [],
+             [('SuppliesReady', puesto_medico), ('HandsFree', 'robot')],
+             [('Holding', 'robot', insumo)])
+        
+        hla_prep = HLA("PrepareSupplies", [[nav1, recoger, nav2, configurar], []])
+
+        for paciente in pacientes:
+            ubi_paciente = obtener_ubicacion(paciente, estado_inicial)
+            
+            nav_ini = crear_navegacion(ubicacion_robot, ubi_paciente)
+            nav_med = crear_navegacion(puesto_medico, ubi_paciente)
+            
+            rec_p = Action(f"PickUp(robot, {paciente}, {ubi_paciente})",
+                 [('At', 'robot', ubi_paciente), ('At', paciente, ubi_paciente), ('HandsFree', 'robot'), ('Pickable', paciente)], [],
+                 [('Holding', 'robot', paciente)],
+                 [('At', paciente, ubi_paciente), ('HandsFree', 'robot')])
+            
+            nav_fin = crear_navegacion(ubi_paciente, puesto_medico)
+            
+            dejar_p = Action(f"PutDown(robot, {paciente}, {puesto_medico})",
+                 [('At', 'robot', puesto_medico), ('Holding', 'robot', paciente)], [],
+                 [('At', paciente, puesto_medico), ('HandsFree', 'robot')],
+                 [('Holding', 'robot', paciente)])
+            
+            rescatar = Action(f"Rescue(robot, {paciente}, {puesto_medico})",
+                 [('At', 'robot', puesto_medico), ('At', paciente, puesto_medico), ('MedicalPost', puesto_medico), ('SuppliesReady', puesto_medico)], [],
+                 [('Rescued', paciente)],
+                 [('At', paciente, puesto_medico)])
+            
+            hla_ext = HLA(f"ExtractPatient({paciente})", [[nav_ini, rec_p, nav_fin, dejar_p, rescatar], [nav_med, rec_p, nav_fin, dejar_p, rescatar]])
+            mision = HLA(f"FullRescueMission({paciente})", [[hla_prep, hla_ext]])
+            misiones_totales.append(mision)
+
+    if not misiones_totales:
+        return []
+        
+    permutaciones = list(itertools.permutations(misiones_totales))
+    refinamientos_raiz = [list(permutacion) for permutacion in permutaciones]
     
-    if suministro_disponible:
-        ubicacion_suministro = obtener_ubicacion_objeto(suministro_disponible, estado_inicial)
-        
-        nav_robot_suministro = crear_hla_navegacion(ubicacion_robot, ubicacion_suministro)
-        accion_recoger = Action(f"PickUp(robot, {suministro_disponible}, {ubicacion_suministro})", ['robot', suministro_disponible, ubicacion_suministro])
-        nav_suministro_medico = crear_hla_navegacion(ubicacion_suministro, puesto_medico)
-        accion_configurar = Action(f"SetupSupplies(robot, {suministro_disponible}, {puesto_medico})", ['robot', suministro_disponible, puesto_medico])
-        hla_preparar_insumos = HLA("PrepareSupplies", [[nav_robot_suministro, accion_recoger, nav_suministro_medico, accion_configurar]])
-
-        for paciente_actual in lista_pacientes:
-            ubicacion_paciente = obtener_ubicacion_objeto(paciente_actual, estado_inicial)
-            
-            nav_inicio_paciente = crear_hla_navegacion(ubicacion_robot, ubicacion_paciente)
-            nav_medico_paciente = crear_hla_navegacion(puesto_medico, ubicacion_paciente)
-            
-            accion_recoger_paciente = Action(f"PickUp(robot, {paciente_actual}, {ubicacion_paciente})", ['robot', paciente_actual, ubicacion_paciente])
-            nav_paciente_medico = crear_hla_navegacion(ubicacion_paciente, puesto_medico)
-            accion_dejar_paciente = Action(f"PutDown(robot, {paciente_actual}, {puesto_medico})", ['robot', paciente_actual, puesto_medico])
-            accion_rescatar = Action(f"Rescue(robot, {paciente_actual}, {puesto_medico})", ['robot', paciente_actual, puesto_medico])
-            
-            hla_extraer_paciente = HLA(f"ExtractPatient({paciente_actual})", [
-                [nav_inicio_paciente, accion_recoger_paciente, nav_paciente_medico, accion_dejar_paciente, accion_rescatar],
-                [nav_medico_paciente, accion_recoger_paciente, nav_paciente_medico, accion_dejar_paciente, accion_rescatar]
-            ])
-            
-            mision_rescate_total = HLA(f"FullRescueMission({paciente_actual})", [[hla_preparar_insumos, hla_extraer_paciente]])
-            lista_misiones_completas.append(mision_rescate_total)
-
-    return lista_misiones_completas
+    root_hla = HLA("FullMultiRescueMission", refinamientos_raiz)
+    return [root_hla]
     ### End of your code ###
